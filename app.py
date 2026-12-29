@@ -1,6 +1,6 @@
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
-from flask_sqlalchemy import SQLAlchemy
-from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
+import sqlalchemy as sa
+from sqlalchemy.orm import relationship
 from datetime import datetime, time, timedelta
 import os
 from dotenv import load_dotenv
@@ -8,24 +8,19 @@ import requests
 import json
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
-from twilio.rest import Client
-from twilio.base.exceptions import TwilioRestException
+import auth
+import database as db
+from auth import UserMixin, login_user, login_required, logout_user, current_user
+from sms import TwilioError, send_sms
 
 # Load environment variables
 load_dotenv()
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'dev-key-change-in-production')
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///oncall.db'
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
 # Initialize database
-db = SQLAlchemy(app)
-
-# Initialize login manager
-login_manager = LoginManager()
-login_manager.init_app(app)
-login_manager.login_view = 'login'
+db.init_app(app, 'oncall.db')
 
 # Initialize scheduler
 scheduler = BackgroundScheduler()
@@ -42,53 +37,67 @@ def inject_now():
 
 # Models
 class User(UserMixin, db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    username = db.Column(db.String(100), unique=True, nullable=False)
-    password = db.Column(db.String(100), nullable=False)
-    is_admin = db.Column(db.Boolean, default=False)
+    __tablename__ = 'user'
+
+    id = sa.Column(sa.Integer, primary_key=True)
+    username = sa.Column(sa.String(100), unique=True, nullable=False)
+    password = sa.Column(sa.String(100), nullable=False)
+    is_admin = sa.Column(sa.Boolean, default=False)
 
 class Technician(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(100), nullable=False)
-    phone = db.Column(db.String(20), nullable=False)
-    email = db.Column(db.String(100), nullable=False)
+    __tablename__ = 'technician'
+
+    id = sa.Column(sa.Integer, primary_key=True)
+    name = sa.Column(sa.String(100), nullable=False)
+    phone = sa.Column(sa.String(20), nullable=False)
+    email = sa.Column(sa.String(100), nullable=False)
 
 class OnCallSchedule(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    technician_id = db.Column(db.Integer, db.ForeignKey('technician.id'), nullable=False)
-    start_date = db.Column(db.DateTime, nullable=False)
-    end_date = db.Column(db.DateTime, nullable=False)
-    technician = db.relationship('Technician', backref='schedules')
+    __tablename__ = 'on_call_schedule'
+
+    id = sa.Column(sa.Integer, primary_key=True)
+    technician_id = sa.Column(sa.Integer, sa.ForeignKey('technician.id'), nullable=False)
+    start_date = sa.Column(sa.DateTime, nullable=False)
+    end_date = sa.Column(sa.DateTime, nullable=False)
+    technician = relationship('Technician', backref='schedules')
 
 class BusinessHours(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    day_of_week = db.Column(db.Integer, nullable=False)  # 0=Monday, 6=Sunday
-    start_time = db.Column(db.Time, nullable=False)
-    end_time = db.Column(db.Time, nullable=False)
+    __tablename__ = 'business_hours'
+
+    id = sa.Column(sa.Integer, primary_key=True)
+    day_of_week = sa.Column(sa.Integer, nullable=False)  # 0=Monday, 6=Sunday
+    start_time = sa.Column(sa.Time, nullable=False)
+    end_time = sa.Column(sa.Time, nullable=False)
 
 class Ticket(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    ticket_id = db.Column(db.String(50), nullable=False, unique=True)
-    title = db.Column(db.String(200), nullable=False)
-    description = db.Column(db.Text)
-    created_at = db.Column(db.DateTime, nullable=False)
-    priority = db.Column(db.String(20))
-    status = db.Column(db.String(20))
-    client = db.Column(db.String(100))
-    user = db.Column(db.String(100))
-    notified = db.Column(db.Boolean, default=False)
+    __tablename__ = 'ticket'
+
+    id = sa.Column(sa.Integer, primary_key=True)
+    ticket_id = sa.Column(sa.String(50), nullable=False, unique=True)
+    title = sa.Column(sa.String(200), nullable=False)
+    description = sa.Column(sa.Text)
+    created_at = sa.Column(sa.DateTime, nullable=False)
+    priority = sa.Column(sa.String(20))
+    status = sa.Column(sa.String(20))
+    client = sa.Column(sa.String(100))
+    user = sa.Column(sa.String(100))
+    notified = sa.Column(sa.Boolean, default=False)
     
 class SystemSetting(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    key = db.Column(db.String(50), nullable=False, unique=True)
-    value = db.Column(db.String(255))
+    __tablename__ = 'system_setting'
+
+    id = sa.Column(sa.Integer, primary_key=True)
+    key = sa.Column(sa.String(50), nullable=False, unique=True)
+    value = sa.Column(sa.String(255))
 
 class Holiday(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(100), nullable=False)
-    date = db.Column(db.Date, nullable=False)
-    description = db.Column(db.Text, nullable=True)
-    notified = db.Column(db.Boolean, default=False)
+    __tablename__ = 'holiday'
+
+    id = sa.Column(sa.Integer, primary_key=True)
+    name = sa.Column(sa.String(100), nullable=False)
+    date = sa.Column(sa.Date, nullable=False)
+    description = sa.Column(sa.Text, nullable=True)
+    notified = sa.Column(sa.Boolean, default=False)
 
 # Helper functions
 def get_setting(key, default=''):
@@ -228,8 +237,6 @@ def send_sms_notification(technician, ticket, holiday_message=""):
         app.logger.error(f"Cannot send notification: Technician {technician.name} has no phone number")
         return False
         
-    client = Client(account_sid, auth_token)
-    
     # Format the message according to the requested template
     message = f"New On Call Ticket{holiday_message}\n"
     message += f"Client: {ticket.client if hasattr(ticket, 'client') and ticket.client else 'Unknown'}\n"
@@ -243,22 +250,17 @@ def send_sms_notification(technician, ticket, holiday_message=""):
         
         # Send the message
         try:
-            message_response = client.messages.create(
-                body=message,
-                from_=from_number,
-                to=technician.phone
-            )
+            message_sid = send_sms(account_sid, auth_token, from_number, technician.phone, message)
             
             # Log the successful message with Twilio SID for tracking
-            app.logger.info(f"SMS notification sent to {technician.name} for ticket #{ticket.ticket_id} - Twilio SID: {message_response.sid}")
+            app.logger.info(f"SMS notification sent to {technician.name} for ticket #{ticket.ticket_id} - Twilio SID: {message_sid}")
             return True
             
-        except TwilioRestException as e:
+        except TwilioError as e:
             # Handle specific Twilio errors with detailed logging
-            error_code = e.code if hasattr(e, 'code') else 'unknown'
-            error_msg = e.msg if hasattr(e, 'msg') else str(e)
+            error_code = e.code
             
-            app.logger.error(f"Twilio API error when sending SMS to {technician.name}: Code {error_code} - {error_msg}")
+            app.logger.error(f"Twilio API error when sending SMS to {technician.name}: Code {error_code} - {e.msg}")
             
             # Log specific error types for easier troubleshooting
             if error_code == 21211:
@@ -1139,9 +1141,10 @@ def setup():
     
     return render_template('setup.html')
 
-@login_manager.user_loader
 def load_user(user_id):
-    return User.query.get(int(user_id))
+    return db.session.get(User, int(user_id))
+
+auth.init_app(app, load_user)
 
 # Create database tables
 with app.app_context():

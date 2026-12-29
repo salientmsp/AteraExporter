@@ -16,7 +16,7 @@ A Flask web application for monitoring tickets from Atera and sending SMS notifi
 
 ### Prerequisites
 
-- Python 3.8 or higher
+- Python 3.11 or higher
 - Atera API key
 - Twilio account (Account SID, Auth Token, and phone number)
 

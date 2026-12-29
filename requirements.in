@@ -1,0 +1,20 @@
+# Direct dependencies. After a change, run:
+#   uv pip compile --universal --python-version 3.11 -o requirements.txt requirements.in
+
+# Core framework
+Flask
+Werkzeug
+SQLAlchemy
+
+# API integration (Atera and Twilio)
+requests
+
+# Configuration and environment
+python-dotenv
+pytz
+
+# Scheduling and background tasks
+APScheduler
+
+# Production server
+waitress
